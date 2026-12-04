@@ -1367,11 +1367,11 @@ class ReleaseControllerTests(unittest.TestCase):
                 )
 
         role_arn = (
-            "arn:aws:iam::161072922960:role/"
+            "arn:aws:iam::191224341357:role/"
             f"lean-eval-release-unwrap-invoker-{environment}"
         )
         function_arn = (
-            "arn:aws:lambda:us-east-1:161072922960:function:"
+            "arn:aws:lambda:us-east-1:191224341357:function:"
             f"{function_name}:live"
         )
         role_guard = (
@@ -1389,7 +1389,7 @@ class ReleaseControllerTests(unittest.TestCase):
         self.assertIn("role-duration-seconds: 900", workflow)
         self.assertIn(f"role-session-name: {session_name}", workflow)
         self.assertIn("retry-max-attempts: 4", workflow)
-        self.assertIn("allowed-account-ids: 161072922960", workflow)
+        self.assertIn("allowed-account-ids: 191224341357", workflow)
         self.assertIn("output-credentials: false", workflow)
         self.assertIn("output-env-credentials: true", workflow)
         self.assertIn("unset-current-credentials: true", workflow)
@@ -3473,11 +3473,11 @@ class ReleaseControllerTests(unittest.TestCase):
         self.assertNotIn("toJSON(secrets", workflow)
         self.assertNotIn("secrets: inherit", workflow)
         expected_role = (
-            "arn:aws:iam::161072922960:role/"
+            "arn:aws:iam::191224341357:role/"
             "lean-eval-release-unwrap-invoker-production"
         )
         expected_caller = (
-            "arn:aws:sts::161072922960:assumed-role/"
+            "arn:aws:sts::191224341357:assumed-role/"
             "lean-eval-release-unwrap-invoker-production/"
             "lean-eval-release-production-oidc-preflight"
         )
@@ -3490,7 +3490,7 @@ class ReleaseControllerTests(unittest.TestCase):
             workflow,
         )
         self.assertIn("retry-max-attempts: 4", workflow)
-        self.assertIn("allowed-account-ids: 161072922960", workflow)
+        self.assertIn("allowed-account-ids: 191224341357", workflow)
         self.assertIn("output-credentials: false", workflow)
         self.assertIn("output-env-credentials: true", workflow)
         self.assertIn("unset-current-credentials: true", workflow)
@@ -3609,7 +3609,7 @@ class ReleaseControllerTests(unittest.TestCase):
                 re.findall(r"secrets\.([A-Z0-9_]+)", candidate), []
             )
             self.assertIn(
-                "arn:aws:iam::161072922960:role/"
+                "arn:aws:iam::191224341357:role/"
                 "lean-eval-release-unwrap-invoker-production",
                 candidate,
             )

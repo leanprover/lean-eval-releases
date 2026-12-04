@@ -272,7 +272,7 @@ the reviewed staging release contract, and to retain its exact reviewed
 `7261fdd5a616800cd207ec44b05e982a296cd210`.
 The workflow also refuses a role variable other than the reviewed staging ARN
 and restricts its 15-minute session to the exact qualified staging unwrap
-Lambda alias (plus caller identity) in account `161072922960`.
+Lambda alias (plus caller identity) in account `191224341357`.
 Its invoke-and-sanitized-tail step is likewise the final authored step, and the
 tail uses an exit trap to remove all private scratch on both success and
 failure.

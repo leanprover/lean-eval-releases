@@ -61,7 +61,7 @@ jobs:
             *) echo "PUBLICATION_ENABLED must remain absent or false" >&2; exit 1 ;;
           esac
           test "$CONFIGURED_ROLE_ARN" = \
-            arn:aws:iam::161072922960:role/lean-eval-release-unwrap-invoker-production
+            arn:aws:iam::191224341357:role/lean-eval-release-unwrap-invoker-production
 
       - name: Assume only the production release Invoke role
         uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c
@@ -71,7 +71,7 @@ jobs:
           role-duration-seconds: 900
           role-session-name: lean-eval-release-production-oidc-preflight
           retry-max-attempts: 4
-          allowed-account-ids: 161072922960
+          allowed-account-ids: 191224341357
           output-credentials: false
           output-env-credentials: true
           unset-current-credentials: true
@@ -101,9 +101,9 @@ jobs:
           aws sts get-caller-identity \
             --output json > "$RUNNER_TEMP/production-release-caller-identity.json"
           test "$(jq -er .Account "$RUNNER_TEMP/production-release-caller-identity.json")" = \
-            161072922960
+            191224341357
           test "$(jq -er .Arn "$RUNNER_TEMP/production-release-caller-identity.json")" = \
-            arn:aws:sts::161072922960:assumed-role/lean-eval-release-unwrap-invoker-production/lean-eval-release-production-oidc-preflight
+            arn:aws:sts::191224341357:assumed-role/lean-eval-release-unwrap-invoker-production/lean-eval-release-production-oidc-preflight
           user_id=$(jq -er .UserId "$RUNNER_TEMP/production-release-caller-identity.json")
           case "$user_id" in
             *:lean-eval-release-production-oidc-preflight) ;;
@@ -141,7 +141,7 @@ jobs:
             echo
             echo "- release controller source: \`$GITHUB_SHA\`"
             # shellcheck disable=SC2016
-            echo '- exact production release role trust proved in account `161072922960`'
+            echo '- exact production release role trust proved in account `191224341357`'
             echo '- the session was restricted to caller identity only'
             echo '- AWS credentials and the GitHub OIDC request handle were discarded from the final repository-authored process'
             echo '- only the pinned credential action cleanup remained in the authority-bearing job'
