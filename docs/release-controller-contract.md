@@ -54,7 +54,7 @@ than the reviewed production role ARN. Its 15-minute assumed-role session adds
 an inline session policy that permits only `lambda:InvokeFunction` on the exact
 qualified `lean-eval-archive-unwrap-production:live` alias plus
 `sts:GetCallerIdentity`, and the credential action rejects any account other
-than `161072922960`. The pinned action's reviewed `action.yml` at
+than `191224341357`. The pinned action's reviewed `action.yml` at
 `e6de054238d6b7531b4efff3b6587d9aade6a06c` explicitly declares
 `allowed-account-ids`; this is not an ignored workflow input. These source
 controls narrow the live role's permissions; they do not replace the required
@@ -245,7 +245,7 @@ authorization cannot be converted into a successful run by skipping the
 credentialed path. That credentialed job has only `id-token: write`, receives no
 repository permission or secret, requires `PUBLICATION_ENABLED` to remain
 absent or exactly `false`, and requires `AWS_RELEASE_UNWRAP_ROLE_ARN` to equal
-`arn:aws:iam::161072922960:role/lean-eval-release-unwrap-invoker-production`.
+`arn:aws:iam::191224341357:role/lean-eval-release-unwrap-invoker-production`.
 It requests a 15-minute session under an inline session policy that permits only
 `sts:GetCallerIdentity`. It binds the returned account, assumed-role ARN, and
 session suffix, then blanks the AWS credential variables and GitHub OIDC request
