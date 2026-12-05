@@ -186,12 +186,17 @@ jobs:
             echo "state_commit=$state_commit"
             echo "trusted_now=$trusted_now"
           } >> "$GITHUB_OUTPUT"
-          # The publication controller fails closed on a held or exhausted
-          # head-of-line candidate, so the preflight must not certify it.
+          # Held tasks are skipped without spending attempts and do not block
+          # other work, so they are warnings. The controller fails only when
+          # every due task is exhausted, so the preflight fails only then.
+          held_task_count=$(jq -er .counts.held "$report")
+          if [ "$held_task_count" -gt 0 ]; then
+            echo "::warning::$held_task_count queued release task(s) held for original provenance review"
+          fi
           case "$kind" in
-            execution|empty|not_due) ;;
-            held|stalled)
-              echo "publication controller would fail closed ($kind); operator review required" >&2
+            execution|empty|not_due|held) ;;
+            stalled)
+              echo "publication controller would stop for operator review ($kind)" >&2
               echo "admission counts: $counts" >&2
               exit 1
               ;;
