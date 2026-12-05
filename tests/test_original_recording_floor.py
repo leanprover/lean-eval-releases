@@ -14,7 +14,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from embargo import eligible_at  # noqa: E402
 from original_recording_floor import RecordingFloorError, admit, recording_floor  # noqa: E402
-from release_orchestrator import plan_next  # noqa: E402
+from release_admission_preflight import preflight  # noqa: E402
+from release_orchestrator import ReleaseError, plan_next, result_id  # noqa: E402
 from release_qualification import build_qualification  # noqa: E402
 
 
@@ -109,12 +110,29 @@ class OriginalRecordingFloorTests(unittest.TestCase):
         }
         self.sync_state()
 
-    def qualification(self) -> dict:
+    def qualification(self, mode: str = "publication") -> dict:
         contract = json.loads((ROOT / "configuration/release-controller-credential-contract-v1.json").read_text())
         snapshot = json.loads((ROOT / "tests/fixtures/release-acceptance-snapshot-v1.json").read_text())
         return build_qualification(contract, self.queue, snapshot, environment="production",
-                                   publication_enabled="true", mode="publication",
-                                   release_commit="a" * 40, state_commit=self.state_commit)
+                                   publication_enabled="true" if mode == "publication" else "false",
+                                   mode=mode, release_commit="a" * 40,
+                                   state_commit=self.state_commit)
+
+    def preflight(self, as_of: str = "2027-03-01T00:00:00.000Z") -> dict:
+        return preflight(self.queue, self.qualification("preflight"), as_of,
+                         state_root=self.state, results_root=self.results)
+
+    def add_unevidenced_task(self, before: bool) -> dict:
+        """Queue a second due task with no original State recording."""
+        for index in range(100):
+            problem = f"sibling_{index}"
+            identity = result_id(self.task["owner_login"], self.task["declared_model"], problem, 1)
+            if (identity < self.task["result_id"]) == before:
+                break
+        sibling = copy.deepcopy(self.task)
+        sibling.update(problem_id=problem, result_id=identity)
+        self.queue["tasks"] = sorted([self.task, sibling], key=lambda task: task["result_id"])
+        return sibling
 
     def plan(self) -> dict:
         return plan_next(self.queue, "2027-03-01T00:00:00.000Z", self.qualification())
@@ -245,6 +263,101 @@ class OriginalRecordingFloorTests(unittest.TestCase):
         self.assertEqual(guarded.returncode, 0, guarded.stderr)
         self.assertEqual(json.loads(output.read_text()), {"schema_version": 1, "kind": "not_due",
                          "next_release_at": "2027-02-28T03:00:02.500Z"})
+        self.assertEqual(self.git(self.state, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.state, "rev-parse", "HEAD"), self.state_commit)
+
+    def test_preflight_reports_admission_without_publication_authority(self) -> None:
+        report = self.preflight()
+        self.assertEqual(report["kind"], "admission_preflight")
+        self.assertEqual(report["qualification_mode"], "preflight")
+        self.assertEqual(report["state_commit"], self.state_commit)
+        self.assertEqual(report["results_commit"], self.git(self.results, "rev-parse", "HEAD"))
+        self.assertEqual(report["controller_outcome"], {
+            "schema_version": 1, "kind": "execution", "result_id": self.task["result_id"]})
+        self.assertEqual(report["tasks"], [{"result_id": self.task["result_id"], "outcome": "admitted",
+                                            "recording_floor": "2027-02-28T03:00:02.500Z"}])
+        encoded = json.dumps(report)
+        for forbidden in ("request", "started_transition", "release.started", "publication\"",
+                          "archive_commit", "owner_login"):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, encoded)
+        self.assertEqual(self.task["attempt"], 1)
+
+    def test_preflight_reports_recording_floor_delay_and_canonical_not_due(self) -> None:
+        report = self.preflight("2027-02-28T03:00:02.499Z")
+        self.assertEqual(report["controller_outcome"], {
+            "schema_version": 1, "kind": "not_due", "next_release_at": "2027-02-28T03:00:02.500Z"})
+        self.assertEqual(report["tasks"][0]["outcome"], "recording_floor_not_due")
+        early = self.preflight("2027-02-28T01:00:00.001Z")
+        self.assertEqual(early["controller_outcome"]["kind"], "not_due")
+        self.assertEqual(early["tasks"][0], {"result_id": self.task["result_id"], "outcome": "not_due",
+                                             "next_release_at": "2027-02-28T01:00:00.002Z"})
+
+    def test_preflight_reports_held_and_exhausted_without_raising(self) -> None:
+        self.row["benchmark_commit"] = "c" * 40
+        self.write_original()
+        report = self.preflight()
+        self.assertEqual(report["controller_outcome"], {
+            "schema_version": 1, "kind": "held", "result_id": self.task["result_id"],
+            "reason": "original Result UUID, Source, or provenance differs"})
+        self.assertEqual(report["counts"]["held"], 1)
+        # The publication planner fails closed on the same candidate.
+        with self.assertRaises(RecordingFloorError):
+            self.floor()
+        self.task["attempt"] = 4
+        report = self.preflight()
+        self.assertEqual(report["controller_outcome"]["kind"], "stalled")
+        self.assertEqual(report["counts"]["exhausted"], 1)
+
+    def test_preflight_exposes_head_of_line_hold(self) -> None:
+        sibling = self.add_unevidenced_task(before=True)
+        report = self.preflight()
+        self.assertEqual(report["controller_outcome"]["kind"], "held")
+        self.assertEqual(report["controller_outcome"]["result_id"], sibling["result_id"])
+        self.assertEqual(report["counts"]["admitted"], 1)
+        self.assertEqual(report["counts"]["held"], 1)
+        self.add_unevidenced_task(before=False)
+        report = self.preflight()
+        self.assertEqual(report["controller_outcome"]["result_id"], self.task["result_id"])
+        self.assertEqual(report["controller_outcome"]["kind"], "execution")
+
+    def test_preflight_and_publication_bindings_are_not_interchangeable(self) -> None:
+        with self.assertRaisesRegex(ReleaseError, "identity is invalid"):
+            preflight(self.queue, self.qualification("publication"), "2027-03-01T00:00:00.000Z",
+                      state_root=self.state, results_root=self.results)
+        with self.assertRaisesRegex(ReleaseError, "identity is invalid"):
+            plan_next(self.queue, "2027-03-01T00:00:00.000Z", self.qualification("preflight"))
+        stale = self.qualification("preflight")
+        self.task["attempt"] = 2
+        with self.assertRaisesRegex(ReleaseError, "exact production queue"):
+            preflight(self.queue, stale, "2027-03-01T00:00:00.000Z",
+                      state_root=self.state, results_root=self.results)
+
+    def test_preflight_repository_drift_is_global_failure_not_hold(self) -> None:
+        qualification = self.qualification("preflight")
+        (self.state / "drift").write_text("x")
+        self.commit(self.state)
+        with self.assertRaisesRegex(ValueError, "expected head"):
+            preflight(self.queue, qualification, "2027-03-01T00:00:00.000Z",
+                      state_root=self.state, results_root=self.results)
+
+    def test_preflight_cli_is_write_once_and_leaves_state_clean(self) -> None:
+        queue = self.root / "queue.json"
+        queue.write_text(json.dumps(self.queue))
+        qualification = self.root / "qualification.json"
+        qualification.write_text(json.dumps(self.qualification("preflight")))
+        output = self.root / "report.json"
+        command = [sys.executable, "-B", str(ROOT / "scripts/release_admission_preflight.py"),
+                   str(queue), "--preflight-qualification", str(qualification),
+                   "--trusted-as-of", "2027-03-01T00:00:00.000Z", "--state-root", str(self.state),
+                   "--original-results-root", str(self.results), "--output", str(output)]
+        completed = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertNotIn(self.task["result_id"], completed.stdout)
+        self.assertEqual(json.loads(output.read_text())["controller_outcome"]["kind"], "execution")
+        again = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("refusing to overwrite", again.stderr)
         self.assertEqual(self.git(self.state, "status", "--porcelain"), "")
         self.assertEqual(self.git(self.state, "rev-parse", "HEAD"), self.state_commit)
 

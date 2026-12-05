@@ -77,8 +77,20 @@ def _one(events: list[dict[str, Any]], kind: str) -> dict[str, Any]:
 def recording_floor(plan: dict[str, Any], *, state_root: pathlib.Path,
                     results_root: pathlib.Path) -> str:
     request = plan["request"]
-    controller = request["controller"]
-    state_commit = controller["state_commit"]
+    return request_recording_floor(
+        request, request["controller"]["state_commit"],
+        state_root=state_root, results_root=results_root,
+    )
+
+
+def request_recording_floor(request: dict[str, Any], state_commit: str, *,
+                            state_root: pathlib.Path, results_root: pathlib.Path) -> str:
+    """Return the floor for one request against an explicitly bound State head.
+
+    The publication path passes the State commit from its publication
+    qualification. The read-only preflight passes the commit from its own
+    preflight binding without copying that binding into a request.
+    """
     qualify_repository(state_root, "leanprover/lean-eval-state", expected_head=state_commit)
     results_head = qualify_repository(results_root, REPOSITORY)
     result, identity = request["result"], request["submission"]

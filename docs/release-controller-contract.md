@@ -390,7 +390,19 @@ authorize that environment change.
 The manual production no-op preflight is the write-free check used while that
 latch is absent or `false`. It shares the production controller's non-cancelling
 concurrency group, qualifies exact release and State `main` checkouts, rejects
-any interrupted release, and accepts only an `empty` or `not_due` plan. The
+any interrupted release, and checks out public original Results history without
+a credential. It then runs `scripts/release_admission_preflight.py` with its
+`mode=preflight` qualification. That script applies the same original
+recording floor as the publication planner, but takes the State commit from the
+preflight binding directly; it never builds a request carrying that binding and
+never emits `release.started`. The publication planner still rejects a
+preflight binding. The closed report records what the publication planner
+would do at the same clock (`execution`, `empty`, `not_due`, `held`, or
+`stalled`) and classifies every queued task as admitted, deferred by the
+recording floor, held, not due, or exhausted. The preflight passes for
+`execution`, `empty`, and `not_due` outcomes, because an overdue backlog is
+expected, and fails for `held` or `stalled`, where the publication controller
+would fail closed. Only outcome kinds and counts reach the job summary. The
 State credential is passed only to pinned checkout actions with credential
 persistence disabled; no repository-authored step receives a push credential.
 The workflow has no release publication key, audit key, OIDC permission, AWS

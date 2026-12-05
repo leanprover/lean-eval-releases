@@ -3160,15 +3160,35 @@ class ReleaseControllerTests(unittest.TestCase):
         self.assertIn("--mode preflight", workflow)
         self.assertIn("scripts/release_qualification.py", workflow)
         self.assertIn("scripts/release_controller.py recover", workflow)
-        self.assertIn("scripts/release_orchestrator.py", workflow)
         self.assertIn('. == {schema_version: 1, kind: "none"}', workflow)
-        self.assertIn("empty|not_due", workflow)
+        # Admission runs with the preflight binding and original Results;
+        # the publication planner never receives a preflight binding.
+        self.assertIn("scripts/release_admission_preflight.py", workflow)
+        self.assertNotIn("scripts/release_orchestrator.py", workflow)
+        self.assertNotIn("--controller-qualification", workflow)
+        self.assertNotIn("--mode publication", workflow)
+        self.assertIn("--preflight-qualification", workflow)
+        self.assertIn("--state-root state", workflow)
+        self.assertIn("--original-results-root original-results", workflow)
+        self.assertIn("test \"$(jq -er .qualification_mode \"$report\")\" = preflight", workflow)
+        self.assertIn("execution|empty|not_due) ;;", workflow)
+        self.assertIn("held|stalled)", workflow)
+        results = workflow.index("repository: leanprover/lean-eval-submissions")
+        results_block = workflow[workflow.rindex("- uses:", 0, results):
+                                 workflow.index("\n\n", results)]
+        self.assertIn("path: original-results", results_block)
+        self.assertIn("fetch-depth: 0", results_block)
+        self.assertIn("persist-credentials: false", results_block)
+        self.assertNotIn("secrets.", results_block)
         self.assertEqual(
             set(re.findall(r"secrets\.([A-Z0-9_]+)", workflow)),
             {"PRODUCTION_STATE_CONTROLLER_KEY"},
         )
-        self.assertEqual(workflow.count("persist-credentials: false"), 3)
+        self.assertEqual(workflow.count("persist-credentials: false"), 4)
         self.assertEqual(workflow.count("repository: leanprover/lean-eval-state"), 2)
+        self.assertEqual(
+            workflow.count("repository: leanprover/lean-eval-submissions"), 1
+        )
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("id-token: write", workflow)
@@ -3912,7 +3932,7 @@ class ReleaseControllerTests(unittest.TestCase):
                     if reference.startswith("./"):
                         continue
                     self.assertRegex(reference, r"^[^@]+@[0-9a-f]{40}$")
-        self.assertEqual(len(references), 34)
+        self.assertEqual(len(references), 35)
 
     def request(self) -> dict[str, object]:
         return prepare_unwrap(
