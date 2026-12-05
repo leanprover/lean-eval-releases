@@ -8,9 +8,10 @@ release request, never emits a ``release.started`` transition, and writes a
 closed report whose kind the controller cannot consume as an execution plan.
 
 Two views are reported. ``controller_outcome`` is what the publication
-planner would do at the same clock: the head-of-line candidate it selects and
-whether admission would execute, defer, or fail closed. ``tasks`` classifies
-every queued task independently so operators can see the whole backlog.
+planner would do at the same clock, computed by the same ``admit_first``
+selection: the first admissible task, or ``not_due``, ``empty``, ``held``
+(only held tasks remain), or ``stalled``. ``tasks`` classifies every queued
+task independently so operators can see the whole backlog.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ if __package__:
     from .original_recording_floor import (
         REPOSITORY as RESULTS_REPOSITORY,
         RecordingFloorError,
+        admit_first,
         request_recording_floor,
     )
     from .embargo import parse_utc_milliseconds
@@ -40,6 +42,7 @@ else:
     from original_recording_floor import (
         REPOSITORY as RESULTS_REPOSITORY,
         RecordingFloorError,
+        admit_first,
         request_recording_floor,
     )
     from embargo import parse_utc_milliseconds
@@ -87,25 +90,11 @@ def _classify(
     return {**identity, "outcome": "admitted", "recording_floor": floor}
 
 
-def _controller_outcome(
-    plan: dict[str, Any],
-    classified: dict[str, dict[str, Any]],
-) -> dict[str, Any]:
+def _controller_outcome(plan: dict[str, Any]) -> dict[str, Any]:
     if plan["kind"] != "execution":
         return plan
-    candidate = classified[plan["request"]["result"]["result_id"]]
-    outcome = candidate["outcome"]
-    if outcome == "admitted":
-        return {"schema_version": 1, "kind": "execution",
-                "result_id": candidate["result_id"]}
-    if outcome == "recording_floor_not_due":
-        return {"schema_version": 1, "kind": "not_due",
-                "next_release_at": candidate["next_release_at"]}
-    if outcome == "held":
-        # The publication planner raises here, so its workflow fails closed.
-        return {"schema_version": 1, "kind": "held",
-                "result_id": candidate["result_id"], "reason": candidate["reason"]}
-    raise ReleaseError("controller candidate has an impossible admission outcome")
+    return {"schema_version": 1, "kind": "execution",
+            "result_id": plan["request"]["result"]["result_id"]}
 
 
 def preflight(
@@ -120,9 +109,8 @@ def preflight(
     if queue["environment"] != "production":
         raise ReleaseError("admission preflight requires the production queue")
     binding = validate_preflight_qualification(qualification_value, queue)
-    # The unbound publication planner selects the same head-of-line candidate
-    # and validates the trusted clock before any per-task comparison.
-    head_plan = plan_next(queue, trusted_as_of)
+    # Validate the trusted clock before any per-task comparison.
+    plan_next(queue, trusted_as_of)
     state_commit = binding["state_commit"]
     # Repository qualification failures are global, never per-task holds.
     qualify_repository(state_root, STATE_REPOSITORY, expected_head=state_commit)
@@ -132,7 +120,10 @@ def preflight(
                   state_root=state_root, results_root=results_root)
         for task in queue["tasks"]
     ]
-    classified = {task["result_id"]: task for task in tasks}
+    # The same selection as the publication planner, bound to this
+    # preflight's State commit instead of a publication qualification.
+    selected, _ = admit_first(queue, trusted_as_of, None, state_commit=state_commit,
+                              state_root=state_root, results_root=results_root)
     return {
         "schema_version": 1,
         "kind": "admission_preflight",
@@ -141,7 +132,7 @@ def preflight(
         "state_commit": state_commit,
         "results_commit": results_commit,
         "trusted_as_of": trusted_as_of,
-        "controller_outcome": _controller_outcome(head_plan, classified),
+        "controller_outcome": _controller_outcome(selected),
         "counts": {
             outcome: sum(task["outcome"] == outcome for task in tasks)
             for outcome in OUTCOMES
