@@ -3171,8 +3171,10 @@ class ReleaseControllerTests(unittest.TestCase):
         self.assertIn("--state-root state", workflow)
         self.assertIn("--original-results-root original-results", workflow)
         self.assertIn("test \"$(jq -er .qualification_mode \"$report\")\" = preflight", workflow)
-        self.assertIn("execution|empty|not_due) ;;", workflow)
-        self.assertIn("held|stalled)", workflow)
+        self.assertIn("execution|empty|not_due|held) ;;", workflow)
+        self.assertIn("            stalled)\n", workflow)
+        self.assertIn("jq -er .counts.held", workflow)
+        self.assertIn("::warning::", workflow)
         results = workflow.index("repository: leanprover/lean-eval-submissions")
         results_block = workflow[workflow.rindex("- uses:", 0, results):
                                  workflow.index("\n\n", results)]

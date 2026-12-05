@@ -15,9 +15,11 @@ from typing import Any
 
 if __package__:
     from .embargo import eligible_at, parse_utc_milliseconds
+    from .release_orchestrator import MAX_RELEASE_ATTEMPTS, plan_next
     from .release_qualification import qualify_repository
 else:
     from embargo import eligible_at, parse_utc_milliseconds
+    from release_orchestrator import MAX_RELEASE_ATTEMPTS, plan_next
     from release_qualification import qualify_repository
 
 REPOSITORY = "leanprover/lean-eval-submissions"
@@ -164,3 +166,73 @@ def admit(plan: dict[str, Any], trusted_as_of: str, **kwargs: Any) -> dict[str, 
     if parse_utc_milliseconds(trusted_as_of) < parse_utc_milliseconds(floor):
         return {"schema_version": 1, "kind": "not_due", "next_release_at": floor}
     return plan
+
+
+def admit_first(
+    queue: dict[str, Any],
+    trusted_as_of: str,
+    qualification: Any | None,
+    *,
+    state_root: pathlib.Path,
+    results_root: pathlib.Path,
+    state_commit: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Plan the lowest-ordered due task that passes original admission.
+
+    A held task (original provenance not established) or a task whose
+    recording floor is still in the future is skipped for this run only. It
+    keeps its queue entry and attempt count, so no release attempt is spent,
+    and it cannot block later admissible tasks. Holds are returned as counts
+    for a non-fatal operator warning.
+
+    The publication controller passes its publication qualification, whose
+    State commit is embedded in each request. The read-only preflight passes
+    no qualification and the State commit from its own preflight binding, so
+    that binding is never copied into a request.
+    """
+    if (qualification is None) == (state_commit is None):
+        raise RecordingFloorError("admission needs exactly one State binding")
+    skipped: set[str] = set()
+    held = 0
+    floors: list[str] = []
+    while True:
+        plan = plan_next(queue, trusted_as_of, qualification, frozenset(skipped))
+        if plan["kind"] != "execution":
+            break
+        request = plan["request"]
+        identity = request["result"]["result_id"]
+        commit = request["controller"]["state_commit"] if state_commit is None else state_commit
+        try:
+            floor = request_recording_floor(request, commit, state_root=state_root,
+                                            results_root=results_root)
+        except RecordingFloorError:
+            held += 1
+            skipped.add(identity)
+            continue
+        if parse_utc_milliseconds(trusted_as_of) >= parse_utc_milliseconds(floor):
+            break
+        floors.append(floor)
+        skipped.add(identity)
+    summary = {"schema_version": 1, "held_task_count": held,
+               "deferred_task_count": len(floors)}
+    if plan["kind"] == "execution" or not skipped:
+        return plan, summary
+    as_of = parse_utc_milliseconds(trusted_as_of)
+    future = floors + [task["release_at"] for task in queue["tasks"]
+                       if parse_utc_milliseconds(task["release_at"]) > as_of]
+    exhausted = sum(
+        parse_utc_milliseconds(task["release_at"]) <= as_of
+        and task["attempt"] >= MAX_RELEASE_ATTEMPTS
+        for task in queue["tasks"]
+    )
+    if floors:
+        plan = {"schema_version": 1, "kind": "not_due",
+                "next_release_at": min(future, key=parse_utc_milliseconds)}
+    elif exhausted:
+        plan = {"schema_version": 1, "kind": "stalled", "exhausted_task_count": exhausted}
+    elif future:
+        plan = {"schema_version": 1, "kind": "not_due",
+                "next_release_at": min(future, key=parse_utc_milliseconds)}
+    else:
+        plan = {"schema_version": 1, "kind": "held", "held_task_count": held}
+    return plan, summary

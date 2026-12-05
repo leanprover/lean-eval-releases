@@ -13,7 +13,12 @@ ROOT = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from embargo import eligible_at  # noqa: E402
-from original_recording_floor import RecordingFloorError, admit, recording_floor  # noqa: E402
+from original_recording_floor import (  # noqa: E402
+    RecordingFloorError,
+    admit,
+    admit_first,
+    recording_floor,
+)
 from release_admission_preflight import preflight  # noqa: E402
 from release_orchestrator import ReleaseError, plan_next, result_id  # noqa: E402
 from release_qualification import build_qualification  # noqa: E402
@@ -298,9 +303,10 @@ class OriginalRecordingFloorTests(unittest.TestCase):
         self.write_original()
         report = self.preflight()
         self.assertEqual(report["controller_outcome"], {
-            "schema_version": 1, "kind": "held", "result_id": self.task["result_id"],
-            "reason": "original Result UUID, Source, or provenance differs"})
+            "schema_version": 1, "kind": "held", "held_task_count": 1})
         self.assertEqual(report["counts"]["held"], 1)
+        self.assertEqual(report["tasks"][0]["reason"],
+                         "original Result UUID, Source, or provenance differs")
         # The publication planner fails closed on the same candidate.
         with self.assertRaises(RecordingFloorError):
             self.floor()
@@ -309,17 +315,112 @@ class OriginalRecordingFloorTests(unittest.TestCase):
         self.assertEqual(report["controller_outcome"]["kind"], "stalled")
         self.assertEqual(report["counts"]["exhausted"], 1)
 
-    def test_preflight_exposes_head_of_line_hold(self) -> None:
+    def test_preflight_held_lowest_result_id_does_not_block_next_admitted_task(self) -> None:
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.add_unevidenced_task(before=before)
+                report = self.preflight()
+                self.assertEqual(report["controller_outcome"], {
+                    "schema_version": 1, "kind": "execution", "result_id": self.task["result_id"]})
+                self.assertEqual(report["counts"]["admitted"], 1)
+                self.assertEqual(report["counts"]["held"], 1)
+
+    def admit_first(self, as_of: str = "2027-03-01T00:00:00.000Z") -> tuple[dict, dict]:
+        return admit_first(self.queue, as_of, self.qualification(),
+                           state_root=self.state, results_root=self.results)
+
+    def test_held_lowest_result_id_does_not_block_next_admitted_task(self) -> None:
         sibling = self.add_unevidenced_task(before=True)
-        report = self.preflight()
-        self.assertEqual(report["controller_outcome"]["kind"], "held")
-        self.assertEqual(report["controller_outcome"]["result_id"], sibling["result_id"])
-        self.assertEqual(report["counts"]["admitted"], 1)
-        self.assertEqual(report["counts"]["held"], 1)
-        self.add_unevidenced_task(before=False)
-        report = self.preflight()
-        self.assertEqual(report["controller_outcome"]["result_id"], self.task["result_id"])
-        self.assertEqual(report["controller_outcome"]["kind"], "execution")
+        before = copy.deepcopy(self.queue)
+        plan, summary = self.admit_first()
+        self.assertEqual(plan["kind"], "execution")
+        self.assertEqual(plan["request"]["result"]["result_id"], self.task["result_id"])
+        self.assertEqual(plan["started_transition"]["subject_id"], self.task["result_id"])
+        self.assertEqual(plan["started_transition"]["payload"], {"attempt": 2})
+        self.assertEqual(summary, {"schema_version": 1, "held_task_count": 1,
+                                   "deferred_task_count": 0})
+        # The selected plan is exactly the one planned with the hold removed.
+        self.assertEqual(plan, plan_next(self.queue, "2027-03-01T00:00:00.000Z",
+                                         self.qualification(),
+                                         frozenset({sibling["result_id"]})))
+        self.assertEqual(self.queue, before)
+
+    def test_held_task_never_gets_an_attempt_spent(self) -> None:
+        self.row["benchmark_commit"] = "c" * 40
+        self.write_original()
+        before = copy.deepcopy(self.queue)
+        plan, summary = self.admit_first()
+        self.assertEqual(plan, {"schema_version": 1, "kind": "held", "held_task_count": 1})
+        self.assertNotIn("started_transition", plan)
+        self.assertEqual(summary["held_task_count"], 1)
+        self.assertEqual(self.queue, before)
+        self.assertEqual(self.task["attempt"], 1)
+        # A held sibling next to a selected task is also left untouched.
+        sibling = self.add_unevidenced_task(before=True)
+        self.row["benchmark_commit"] = "d" * 40
+        self.write_original()
+        plan, _ = self.admit_first()
+        self.assertEqual(plan["started_transition"]["subject_id"], self.task["result_id"])
+        self.assertEqual(sibling["attempt"], 1)
+        self.assertNotIn(sibling["result_id"], json.dumps(plan))
+
+    def test_deferred_and_held_tasks_yield_earliest_floor_without_execution(self) -> None:
+        self.add_unevidenced_task(before=True)
+        plan, summary = self.admit_first("2027-02-28T03:00:02.499Z")
+        self.assertEqual(plan, {"schema_version": 1, "kind": "not_due",
+                                "next_release_at": "2027-02-28T03:00:02.500Z"})
+        self.assertEqual(summary, {"schema_version": 1, "held_task_count": 1,
+                                   "deferred_task_count": 1})
+
+    def test_held_and_exhausted_tasks_stall_for_operator_review(self) -> None:
+        sibling = self.add_unevidenced_task(before=True)
+        self.task["attempt"] = 4
+        plan, summary = self.admit_first()
+        self.assertEqual(plan, {"schema_version": 1, "kind": "stalled",
+                                "exhausted_task_count": 1})
+        self.assertEqual(summary["held_task_count"], 1)
+        self.assertEqual(sibling["attempt"], 1)
+
+    def test_admission_requires_exactly_one_state_binding(self) -> None:
+        with self.assertRaises(RecordingFloorError):
+            admit_first(self.queue, "2027-03-01T00:00:00.000Z", None,
+                        state_root=self.state, results_root=self.results)
+        with self.assertRaises(RecordingFloorError):
+            admit_first(self.queue, "2027-03-01T00:00:00.000Z", self.qualification(),
+                        state_root=self.state, results_root=self.results,
+                        state_commit=self.state_commit)
+
+    def test_production_cli_skips_held_task_and_writes_warning_summary(self) -> None:
+        sibling = self.add_unevidenced_task(before=True)
+        queue = self.root / "queue.json"
+        queue.write_text(json.dumps(self.queue))
+        qualification = self.root / "qualification.json"
+        qualification.write_text(json.dumps(self.qualification()))
+        output = self.root / "plan.json"
+        summary = self.root / "summary.json"
+        completed = subprocess.run([
+            sys.executable, "-B", str(ROOT / "scripts/release_orchestrator.py"), str(queue),
+            "--trusted-as-of", "2027-03-01T00:00:00.000Z",
+            "--controller-qualification", str(qualification), "--require-controller-qualification",
+            "--state-root", str(self.state), "--original-results-root", str(self.results),
+            "--admission-summary", str(summary), "--output", str(output),
+        ], capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        plan = json.loads(output.read_text())
+        self.assertEqual(plan["kind"], "execution")
+        self.assertEqual(plan["request"]["result"]["result_id"], self.task["result_id"])
+        self.assertNotIn(sibling["result_id"], output.read_text())
+        self.assertEqual(json.loads(summary.read_text()), {
+            "schema_version": 1, "held_task_count": 1, "deferred_task_count": 0})
+        self.assertEqual(self.git(self.state, "status", "--porcelain"), "")
+
+    def test_workflow_surfaces_holds_as_warnings_not_failures(self) -> None:
+        workflow = (ROOT / ".github/workflows/release-controller.yml").read_text()
+        planning = workflow.index("      - name: Plan at the trusted workflow clock")
+        block = workflow[planning:workflow.index("      - name:", planning + 20)]
+        self.assertIn("--admission-summary", block)
+        self.assertIn("::warning::", block)
+        self.assertIn("execution|empty|not_due|held) ;;", block)
 
     def test_preflight_and_publication_bindings_are_not_interchangeable(self) -> None:
         with self.assertRaisesRegex(ReleaseError, "identity is invalid"):

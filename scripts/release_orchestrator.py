@@ -389,7 +389,13 @@ def plan_next(
     queue_value: Any,
     trusted_as_of: str,
     controller_qualification: Any | None = None,
+    skip: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    """Plan the lowest due, unexhausted task whose result_id is not skipped.
+
+    ``skip`` only removes candidates; due and exhausted accounting, the queue
+    binding, and the request for any selected task are unchanged.
+    """
     queue = validate_release_queue(queue_value)
     qualification = (
         None
@@ -400,7 +406,11 @@ def plan_next(
     if not queue["tasks"]:
         return {"schema_version": 1, "kind": "empty"}
     due = [task for task in queue["tasks"] if task["release_at"] <= as_of]
-    eligible = [task for task in due if task["attempt"] < MAX_RELEASE_ATTEMPTS]
+    eligible = [
+        task
+        for task in due
+        if task["attempt"] < MAX_RELEASE_ATTEMPTS and task["result_id"] not in skip
+    ]
     if not eligible:
         exhausted = [task for task in due if task["attempt"] >= MAX_RELEASE_ATTEMPTS]
         if exhausted:
@@ -472,6 +482,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-controller-qualification", action="store_true")
     parser.add_argument("--state-root", type=pathlib.Path)
     parser.add_argument("--original-results-root", type=pathlib.Path)
+    parser.add_argument("--admission-summary", type=pathlib.Path)
     parser.add_argument("--output", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
     try:
@@ -484,15 +495,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.require_controller_qualification and qualification is None:
             raise ReleaseError("controller qualification is required")
         plan = plan_next(queue, args.trusted_as_of, qualification)
+        summary = {"schema_version": 1, "held_task_count": 0, "deferred_task_count": 0}
         if queue["environment"] == "production" and plan["kind"] == "execution":
             if qualification is None or args.state_root is None or args.original_results_root is None:
                 raise ReleaseError("production admission requires qualified State and original Results")
             if __package__:
-                from .original_recording_floor import admit
+                from .original_recording_floor import admit_first
             else:
-                from original_recording_floor import admit
-            plan = admit(plan, args.trusted_as_of, state_root=args.state_root,
-                         results_root=args.original_results_root)
+                from original_recording_floor import admit_first
+            plan, summary = admit_first(
+                queue, args.trusted_as_of, qualification,
+                state_root=args.state_root, results_root=args.original_results_root,
+            )
+        if args.admission_summary is not None:
+            args.admission_summary.write_text(
+                json.dumps(summary, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
         args.output.write_text(
             json.dumps(plan, ensure_ascii=True, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
