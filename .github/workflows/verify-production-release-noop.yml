@@ -47,6 +47,7 @@ jobs:
     outputs:
       kind: ${{ steps.plan.outputs.kind }}
       release_commit: ${{ steps.plan.outputs.release_commit }}
+      results_commit: ${{ steps.plan.outputs.results_commit }}
       state_commit: ${{ steps.plan.outputs.state_commit }}
     steps:
       # actions/checkout pinned to v7.0.1. No publication credential is supplied.
@@ -68,11 +69,21 @@ jobs:
           persist-credentials: false
           ssh-key: ${{ secrets.PRODUCTION_STATE_CONTROLLER_KEY }}
 
+      # Public original Results history, exactly as the publication controller
+      # reads it for admission. No credential is supplied or persisted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: leanprover/lean-eval-submissions
+          ref: main
+          path: original-results
+          fetch-depth: 0
+          persist-credentials: false
+
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.11.18'
 
-      - name: Require publication disabled and build the exact no-op plan
+      - name: Require publication disabled and report exact admission
         id: plan
         env:
           PUBLICATION_ENABLED: ${{ vars.PUBLICATION_ENABLED }}
@@ -86,9 +97,11 @@ jobs:
 
           release_commit=$(git rev-parse HEAD)
           state_commit=$(git -C state rev-parse HEAD)
+          results_commit=$(git -C original-results rev-parse HEAD)
           [[ "$WORKFLOW_COMMIT" =~ ^[0-9a-f]{40}$ ]]
           [[ "$release_commit" =~ ^[0-9a-f]{40}$ ]]
           [[ "$state_commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$results_commit" =~ ^[0-9a-f]{40}$ ]]
           test "$release_commit" = "$WORKFLOW_COMMIT"
           test "$(git rev-parse refs/remotes/origin/main)" = "$release_commit"
           test "$(git -C state rev-parse refs/remotes/origin/main)" = "$state_commit"
@@ -131,31 +144,59 @@ jobs:
           test "$(jq -er '. == {schema_version: 1, kind: "none"}' \
             "$RUNNER_TEMP/release-recovery.json")" = true
 
-          python scripts/release_orchestrator.py "$queue" \
+          # Admission uses the preflight binding directly. The report is not
+          # an execution plan and carries no request or release.started
+          # transition, so it cannot be relabelled as publication authority.
+          report="$RUNNER_TEMP/release-admission-preflight.json"
+          python scripts/release_admission_preflight.py "$queue" \
+            --preflight-qualification \
+              "$RUNNER_TEMP/release-controller-qualification.json" \
             --trusted-as-of "$trusted_now" \
-            --output "$RUNNER_TEMP/release-plan.json"
-          kind=$(jq -er .kind "$RUNNER_TEMP/release-plan.json")
-          case "$kind" in
-            empty|not_due) ;;
-            *) echo "disabled publication preflight did not produce a no-op plan" >&2; exit 1 ;;
-          esac
+            --state-root state \
+            --original-results-root original-results \
+            --output "$report"
+          test "$(jq -er .kind "$report")" = admission_preflight
+          test "$(jq -er .qualification_mode "$report")" = preflight
+          test "$(jq -er .state_commit "$report")" = "$state_commit"
+          test "$(jq -er .release_commit "$report")" = "$release_commit"
+          test "$(jq -er .results_commit "$report")" = "$results_commit"
+          kind=$(jq -er .controller_outcome.kind "$report")
+          counts=$(jq -er '.counts | to_entries
+            | map("\(.key)=\(.value)") | join(" ")' "$report")
           test "$(sha256sum "$queue")" = "$queue_before"
           test "$(sha256sum "$snapshot")" = "$snapshot_before"
           test "$(git rev-parse HEAD)" = "$release_commit"
           test "$(git -C state rev-parse HEAD)" = "$state_commit"
           test -z "$(git status --porcelain --untracked-files=all -- \
-            . ':(exclude)state')"
+            . ':(exclude)state' ':(exclude)original-results')"
           test -z "$(git -C state status --porcelain --untracked-files=all)"
+          test -z "$(git -C original-results status --porcelain --untracked-files=all)"
+          test "$(git -C original-results rev-parse HEAD)" = "$results_commit"
           test -z "$(git config --local --get-regexp \
             '^(http\..*\.extraheader|core\.sshCommand)$' || true)"
           test -z "$(git -C state config --local --get-regexp \
             '^(http\..*\.extraheader|core\.sshCommand)$' || true)"
+          test -z "$(git -C original-results config --local --get-regexp \
+            '^(http\..*\.extraheader|core\.sshCommand)$' || true)"
           {
             echo "kind=$kind"
+            echo "counts=$counts"
             echo "release_commit=$release_commit"
+            echo "results_commit=$results_commit"
             echo "state_commit=$state_commit"
             echo "trusted_now=$trusted_now"
           } >> "$GITHUB_OUTPUT"
+          # The publication controller fails closed on a held or exhausted
+          # head-of-line candidate, so the preflight must not certify it.
+          case "$kind" in
+            execution|empty|not_due) ;;
+            held|stalled)
+              echo "publication controller would fail closed ($kind); operator review required" >&2
+              echo "admission counts: $counts" >&2
+              exit 1
+              ;;
+            *) echo "admission preflight returned an unknown controller outcome" >&2; exit 1 ;;
+          esac
 
       # Refetching main with the key again confined to the checkout action
       # turns concurrent State movement into a stale-preflight failure.
@@ -170,7 +211,9 @@ jobs:
 
       - name: Require exact-head stability and record the source-free result
         env:
+          ADMISSION_COUNTS: ${{ steps.plan.outputs.counts }}
           EXPECTED_RELEASE_COMMIT: ${{ steps.plan.outputs.release_commit }}
+          EXPECTED_RESULTS_COMMIT: ${{ steps.plan.outputs.results_commit }}
           EXPECTED_STATE_COMMIT: ${{ steps.plan.outputs.state_commit }}
           PLAN_KIND: ${{ steps.plan.outputs.kind }}
           TRUSTED_NOW: ${{ steps.plan.outputs.trusted_now }}
@@ -188,8 +231,10 @@ jobs:
             echo
             echo "- release main: \`$EXPECTED_RELEASE_COMMIT\`"
             echo "- production State main: \`$EXPECTED_STATE_COMMIT\`"
+            echo "- original Results main: \`$EXPECTED_RESULTS_COMMIT\`"
             echo "- trusted clock: \`$TRUSTED_NOW\`"
-            echo "- plan: \`$PLAN_KIND\`"
+            echo "- publication controller outcome: \`$PLAN_KIND\`"
+            echo "- admission counts: \`$ADMISSION_COUNTS\`"
             echo '- recovery: `none`'
             echo '- publication remained disabled; no State, release, archive, AWS, or artifact write path was present'
           } >> "$GITHUB_STEP_SUMMARY"
