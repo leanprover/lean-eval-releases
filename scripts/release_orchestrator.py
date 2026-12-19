@@ -320,6 +320,10 @@ def canonical_json_digest(value: Any, materialization: str) -> str:
 
 
 def validate_controller_binding(value: Any) -> dict[str, Any]:
+    return _validate_binding(value, "publication")
+
+
+def _validate_binding(value: Any, mode: str) -> dict[str, Any]:
     qualification = _object(value, "controller qualification")
     _fields(
         qualification,
@@ -330,7 +334,7 @@ def validate_controller_binding(value: Any) -> dict[str, Any]:
         qualification["schema_version"] != 1
         or isinstance(qualification["schema_version"], bool)
         or qualification["environment"] != "production"
-        or qualification["mode"] != "publication"
+        or qualification["mode"] != mode
         or qualification["release_repository"] != "leanprover/lean-eval-releases"
         or qualification["state_repository"] != "leanprover/lean-eval-state"
         or qualification["state_contract_commit"] not in STATE_CODE_CONTRACTS
@@ -355,7 +359,19 @@ def validate_controller_binding(value: Any) -> dict[str, Any]:
 def validate_controller_qualification(
     value: Any, queue: dict[str, Any]
 ) -> dict[str, Any]:
-    qualification = validate_controller_binding(value)
+    return _bind_queue(validate_controller_binding(value), queue)
+
+
+def validate_preflight_qualification(
+    value: Any, queue: dict[str, Any]
+) -> dict[str, Any]:
+    """Validate a disabled-publication binding; never publication authority."""
+    return _bind_queue(_validate_binding(value, "preflight"), queue)
+
+
+def _bind_queue(
+    qualification: dict[str, Any], queue: dict[str, Any]
+) -> dict[str, Any]:
     if (
         qualification["environment"] != queue["environment"]
         or qualification["state_source_event_count"] != queue["source_event_count"]
