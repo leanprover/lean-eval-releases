@@ -232,10 +232,18 @@ jobs:
             --require-controller-qualification \
             --state-root state \
             --original-results-root original-results \
+            --admission-summary "$RUNNER_TEMP/release-admission-summary.json" \
             --output "$RUNNER_TEMP/release-plan.json"
           kind=$(jq -r .kind "$RUNNER_TEMP/release-plan.json")
+          # Held tasks are skipped without spending an attempt, so they never
+          # block other admissible work; surface them for operator review.
+          held_task_count=$(jq -er .held_task_count \
+            "$RUNNER_TEMP/release-admission-summary.json")
+          if [ "$held_task_count" -gt 0 ]; then
+            echo "::warning::$held_task_count due release task(s) held for original provenance review; no attempt spent"
+          fi
           case "$kind" in
-            execution|empty|not_due) ;;
+            execution|empty|not_due|held) ;;
             stalled)
               echo "release retry budget exhausted; operator review required" >&2
               exit 1

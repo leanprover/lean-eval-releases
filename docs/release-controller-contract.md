@@ -377,7 +377,17 @@ Retryable tasks have a four-attempt controller budget. The planner skips an
 exhausted due task when other due work is available, preventing one
 deterministic per-result failure from starving the queue. An execution plan
 records the number of other exhausted due tasks, and the workflow emits a
-non-fatal fixed warning whenever that count is nonzero. If every due task is
+non-fatal fixed warning whenever that count is nonzero. Original recording admission applies the same rule to provenance. The
+planner considers due, unexhausted tasks in `result_id` order and selects the
+first that passes the original recording floor. A task whose original
+provenance is not established (held) or whose recording floor is still in the
+future is skipped for that run without a State write or an attempt, so it
+cannot block later admissible tasks. A separate admission summary counts held
+and deferred tasks; the workflow emits a non-fatal warning for any hold. When
+no task is admissible, the planner returns `not_due` at the earliest deferred
+floor or future release time, `stalled` if exhausted tasks remain, or a closed
+`held` plan when only held tasks remain; `held` neither starts an attempt nor
+fails the workflow. If every due task is
 exhausted, it returns a closed `stalled` plan and the workflow fails with a
 fixed operator-review diagnostic; it neither starts another attempt nor gains
 archive authority.
@@ -397,12 +407,12 @@ recording floor as the publication planner, but takes the State commit from the
 preflight binding directly; it never builds a request carrying that binding and
 never emits `release.started`. The publication planner still rejects a
 preflight binding. The closed report records what the publication planner
-would do at the same clock (`execution`, `empty`, `not_due`, `held`, or
-`stalled`) and classifies every queued task as admitted, deferred by the
-recording floor, held, not due, or exhausted. The preflight passes for
-`execution`, `empty`, and `not_due` outcomes, because an overdue backlog is
-expected, and fails for `held` or `stalled`, where the publication controller
-would fail closed. Only outcome kinds and counts reach the job summary. The
+would do at the same clock, using the same selection (`execution`, `empty`,
+`not_due`, `held`, or `stalled`), and classifies every queued task as admitted,
+deferred by the recording floor, held, not due, or exhausted. The preflight
+passes for `execution`, `empty`, `not_due`, and `held` outcomes, emitting a
+warning whenever any task is held, and fails only for `stalled`. Only outcome
+kinds and counts reach the job summary. The
 State credential is passed only to pinned checkout actions with credential
 persistence disabled; no repository-authored step receives a push credential.
 The workflow has no release publication key, audit key, OIDC permission, AWS
